@@ -86,6 +86,122 @@ final class BearerTest extends TestCase
         self::assertSame([1, 1], $this->sleeps, 'missing Retry-After falls back to 1s');
     }
 
+    public function testRetriesIdempotentRequestAfterServerErrorWithBackoff(): void
+    {
+        $client = $this->bearer([
+            new MockResponse('{"error":"server_error"}', ['http_code' => 503]),
+            new MockResponse('{"error":"server_error"}', ['http_code' => 502]),
+            $this->ok(),
+        ]);
+
+        self::assertSame(200, $client->request(['method' => 'PUT', 'url' => 'products/1', 'options' => []])->getStatusCode());
+        self::assertCount(3, $this->requests);
+        self::assertSame([1, 2], $this->sleeps);
+    }
+
+    public function testServerErrorRetryHonoursRetryAfter(): void
+    {
+        $client = $this->bearer([
+            new MockResponse('', ['http_code' => 503, 'response_headers' => ['Retry-After' => '7']]),
+            $this->ok(),
+        ]);
+
+        $client->request(['method' => 'GET', 'url' => 'products', 'options' => []]);
+        self::assertSame([7], $this->sleeps);
+    }
+
+    public function testPostIsNeverRetriedAfterServerError(): void
+    {
+        $client = $this->bearer([new MockResponse('{"error":"server_error"}', ['http_code' => 500])]);
+
+        try {
+            $client->request(['method' => 'POST', 'url' => 'products', 'options' => []]);
+            self::fail('expected ShoperApiException');
+        } catch (ShoperApiException $e) {
+            self::assertSame(500, $e->getStatusCode());
+        }
+        self::assertCount(1, $this->requests);
+        self::assertSame([], $this->sleeps);
+    }
+
+    public function testClientErrorsAreNotRetried(): void
+    {
+        $client = $this->bearer([new MockResponse('{"error":"invalid_request"}', ['http_code' => 400])]);
+
+        $this->expectException(ShoperApiException::class);
+        try {
+            $client->request(['method' => 'GET', 'url' => 'products', 'options' => []]);
+        } finally {
+            self::assertCount(1, $this->requests);
+        }
+    }
+
+    public function testServerErrorRetryCanBeDisabled(): void
+    {
+        $client = $this->bearer([new MockResponse('', ['http_code' => 503])], ['rateLimit' => ['retryServerErrors' => false]]);
+
+        $this->expectException(ShoperApiException::class);
+        try {
+            $client->request(['method' => 'GET', 'url' => 'products', 'options' => []]);
+        } finally {
+            self::assertCount(1, $this->requests);
+        }
+    }
+
+    public function testNetworkErrorIsRetriedForGetAndRethrownWhenRetriesRunOut(): void
+    {
+        $down   = fn() => new MockResponse('', ['error' => 'Could not resolve host']);
+        $client = $this->bearer([$down(), $this->ok()]);
+        self::assertSame(200, $client->request(['method' => 'GET', 'url' => 'products', 'options' => []])->getStatusCode());
+        self::assertSame([1], $this->sleeps);
+
+        $this->requests = [];
+        $client = $this->bearer([$down(), $down()], ['rateLimit' => ['maxRetries' => 1]]);
+        $this->expectException(\Symfony\Contracts\HttpClient\Exception\TransportExceptionInterface::class);
+        $client->request(['method' => 'GET', 'url' => 'products', 'options' => []]);
+    }
+
+    public function testNetworkErrorOnPostIsNotRetried(): void
+    {
+        $client = $this->bearer([new MockResponse('', ['error' => 'Connection reset'])]);
+
+        $this->expectException(\Symfony\Contracts\HttpClient\Exception\TransportExceptionInterface::class);
+        try {
+            $client->request(['method' => 'POST', 'url' => 'products', 'options' => []]);
+        } finally {
+            self::assertSame([], $this->sleeps);
+        }
+    }
+
+    public function testRetryAfterAsHttpDateAndUpperBound(): void
+    {
+        $client = $this->bearer([
+            new MockResponse('', ['http_code' => 429, 'response_headers' => ['Retry-After' => gmdate('D, d M Y H:i:s', time() + 5) . ' GMT']]),
+            new MockResponse('', ['http_code' => 429, 'response_headers' => ['Retry-After' => '3600']]),
+            $this->ok(),
+        ]);
+
+        $client->request(['method' => 'GET', 'url' => 'products', 'options' => []]);
+        self::assertGreaterThanOrEqual(4, $this->sleeps[0]);
+        self::assertLessThanOrEqual(6, $this->sleeps[0]);
+        self::assertSame(Bearer::MAX_RETRY_DELAY, $this->sleeps[1]);
+    }
+
+    public function testRequestsCarryDefaultAndConfiguredTimeouts(): void
+    {
+        $this->bearer([$this->ok()])->request(['method' => 'GET', 'url' => 'products', 'options' => []]);
+        self::assertSame(30.0, $this->requests[0]['options']['timeout']);
+        self::assertSame(120.0, $this->requests[0]['options']['max_duration']);
+
+        $client = $this->bearer([$this->ok(), $this->ok()], ['http' => ['timeout' => 5, 'maxDuration' => 0]]);
+        $client->request(['method' => 'GET', 'url' => 'products', 'options' => []]);
+        self::assertSame(5.0, $this->requests[1]['options']['timeout']);
+        self::assertEquals(0, $this->requests[1]['options']['max_duration'], 'no total limit');
+
+        $client->request(['method' => 'GET', 'url' => 'products', 'options' => ['timeout' => 99]]);
+        self::assertSame(99.0, (float) $this->requests[2]['options']['timeout'], 'per-request option wins');
+    }
+
     public function testMaxRetriesZeroDisablesRetry(): void
     {
         $client = $this->bearer([new MockResponse('', ['http_code' => 429])], ['rateLimit' => ['maxRetries' => 0]]);

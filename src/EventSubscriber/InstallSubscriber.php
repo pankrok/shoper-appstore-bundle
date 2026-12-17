@@ -47,32 +47,32 @@ class InstallSubscriber implements EventSubscriberInterface
             throw new \Exception('Can\'t obtain access token');
         }
 
-        if (($shop = $this->shopsRepository->findOneBy(['shop' => $payload['shop']])) !== null) {
-            if (($existingToken = $shop->getAccessTokens()) !== null) {
-                $this->em->remove($existingToken);
-            }
-
-            $shop->setInstalled(true);
-            $shop->setShopUrl($payload['shop_url']);
-            $shop->setVersion($payload['application_version']);
-        } else {
+        $shop = $this->shopsRepository->findOneBy(['shop' => $payload['shop']]);
+        if (null === $shop) {
             $shop = new Shops();
-            $shop->setInstalled(true);
             $shop->setCreatedAt(new \DatetimeImmutable('now'));
             $shop->setShop($payload['shop']);
-            $shop->setShopUrl($payload['shop_url']);
-            $shop->setVersion($payload['application_version']);
         }
 
-        $expiresIn = isset($response['expires_in']) ? (int) $response['expires_in'] : 7776000;
-        $expiresAt = new \DatetimeImmutable('@' . (time() + $expiresIn));
+        $shop->setInstalled(true);
+        $shop->setShopUrl($payload['shop_url']);
+        $shop->setVersion((string) $payload['application_version']);
 
-        $token = new AccessTokens();
-        $token->setShop($shop);
-        $token->setExpiresAt($expiresAt);
+        // Reinstall updates the existing token row instead of removing it and inserting
+        // a new one: Doctrine runs INSERTs before DELETEs in one flush, so the new row
+        // would violate the unique index on access_tokens.shop_id and the whole flush
+        // would roll back - leaving the old token, already invalidated by Shoper.
+        $token = $shop->getAccessTokens() ?? new AccessTokens();
+        $expiresIn = isset($response['expires_in']) ? (int) $response['expires_in'] : OAuth::DEFAULT_EXPIRES_IN;
+
+        $token->setExpiresAt(new \DatetimeImmutable('@' . (time() + $expiresIn)));
         $token->setCreatedAt(new \DatetimeImmutable('now'));
         $token->setAccessToken($response['access_token']);
-        $token->setRefreshToken($response['refresh_token']);
+        $token->setRefreshToken($response['refresh_token'] ?? '');
+
+        // Both sides of the relation: post_install listeners read $shop->getAccessTokens()
+        // from the same (identity-mapped) object and must see the new token.
+        $shop->setAccessTokens($token);
 
         $this->em->persist($shop);
         $this->em->persist($token);

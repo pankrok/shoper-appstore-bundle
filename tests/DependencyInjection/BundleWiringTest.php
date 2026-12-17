@@ -34,14 +34,16 @@ final class BundleWiringTest extends TestCase
         self::assertSame('a', $config['appId']);
         self::assertFalse($config['debug']);
         self::assertStringStartsWith('https://dcsaascdn.net/js/dc-sdk-', $config['jssdk']);
-        self::assertSame(['maxRetries' => 3, 'throttle' => true], $config['rateLimit']);
+        self::assertSame(['maxRetries' => 3, 'throttle' => true, 'retryServerErrors' => true], $config['rateLimit']);
+        self::assertSame(['timeout' => 30.0, 'maxDuration' => 120.0], $config['http']);
     }
 
     public function testConfigurationAcceptsRateLimitOverrides(): void
     {
-        $config = $this->process(['rateLimit' => ['maxRetries' => 0, 'throttle' => false]]);
+        $config = $this->process(['rateLimit' => ['maxRetries' => 0, 'throttle' => false, 'retryServerErrors' => false], 'http' => ['timeout' => 5, 'maxDuration' => 0]]);
 
-        self::assertSame(['maxRetries' => 0, 'throttle' => false], $config['rateLimit']);
+        self::assertSame(['maxRetries' => 0, 'throttle' => false, 'retryServerErrors' => false], $config['rateLimit']);
+        self::assertEquals(['timeout' => 5.0, 'maxDuration' => 0.0], $config['http']);
     }
 
     public function testConfigurationRejectsNegativeRetries(): void
@@ -80,6 +82,17 @@ final class BundleWiringTest extends TestCase
         $param = $container->getParameter('appstore');
         self::assertSame('a', $param['appId']);
         self::assertSame(3, $param['rateLimit']['maxRetries']);
+    }
+
+    public function testWebhookVerifierServiceIsBuiltFromAppstoreSecret(): void
+    {
+        $container = new ContainerBuilder();
+        (new ShoperAppstoreExtension())->load([['appstoreSecret' => 'x']], $container);
+        $container->getDefinition(\PanKrok\ShoperAppstoreBundle\Webhook\WebhookVerifier::class)->setPublic(true);
+
+        $verifier = $container->get(\PanKrok\ShoperAppstoreBundle\Webhook\WebhookVerifier::class);
+
+        self::assertSame(hash_hmac('sha512', 'lic:wh', 'x'), $verifier->deriveShopSecret('lic', 'wh'));
     }
 
     public function testMakerServicesAreRegisteredOnlyWithMakerBundle(): void

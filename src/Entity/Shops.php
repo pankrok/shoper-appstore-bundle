@@ -53,7 +53,7 @@ class Shops
 
     public function __toString()
     {
-        return $this->shop;
+        return (string) $this->shop;
     }
 
     public function getId(): ?int

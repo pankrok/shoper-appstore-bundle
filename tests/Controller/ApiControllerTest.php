@@ -10,6 +10,7 @@ use PanKrok\ShoperAppstoreBundle\Controller\API\Client\OAuth;
 use PanKrok\ShoperAppstoreBundle\Controller\ApiController;
 use PanKrok\ShoperAppstoreBundle\Entity\AccessTokens;
 use PanKrok\ShoperAppstoreBundle\Entity\Shops;
+use PanKrok\ShoperAppstoreBundle\Exception\ShopNotConnectedException;
 use PanKrok\ShoperAppstoreBundle\Model\BulkModel;
 use PanKrok\ShoperAppstoreBundle\Model\Resource\Product;
 use PanKrok\ShoperAppstoreBundle\Repository\ShopsRepository;
@@ -36,6 +37,8 @@ final class ApiControllerTest extends TestCase
     {
         $this->shops = $this->createMock(ShopsRepository::class);
         $this->em    = $this->createMock(EntityManagerInterface::class);
+        // Token refresh runs inside a transaction holding a row lock.
+        $this->em->method('wrapInTransaction')->willReturnCallback(fn(callable $f) => $f($this->em));
     }
 
     /**
@@ -175,7 +178,95 @@ final class ApiControllerTest extends TestCase
         self::assertSame('r2', $token->getRefreshToken());
     }
 
+    public function testInitFromRequestUnknownShopThrowsShopNotConnected(): void
+    {
+        $this->shops->method('findOneBy')->willReturn(null);
+
+        $this->expectException(ShopNotConnectedException::class);
+        $this->expectExceptionMessage('shop_not_found');
+        $this->controller()->initFromRequest(['shop' => 'shop-x'], false);
+    }
+
+    /**
+     * Regression: used to be a TypeError in bindTokenToClient() (ApiController line 82).
+     */
+    public function testInitFromRequestShopWithoutTokenThrowsShopNotConnected(): void
+    {
+        $this->shops->method('findOneBy')->willReturn((new Shops())->setShop('shop-1')->setShopUrl('https://shop-1.example'));
+
+        try {
+            $this->controller()->initFromRequest(['shop' => 'shop-1'], false);
+            self::fail('Expected ShopNotConnectedException.');
+        } catch (ShopNotConnectedException $e) {
+            self::assertSame(409, $e->getStatusCode());
+            self::assertSame('shop_not_connected', $e->getShoperError());
+            self::assertSame('shop-1', $e->getShop());
+        }
+    }
+
+    public function testInitFromRequestWithoutSignedParamsIsRejectedCleanly(): void
+    {
+        $this->shops->expects(self::never())->method('findOneBy');
+
+        $this->expectExceptionMessage('Invalid hash');
+        $this->controller()->initFromRequest(['shop' => 'shop-1']);
+    }
+
+    /**
+     * Another process (CRON / panel) refreshed the token while we waited for the lock:
+     * after reloading the row the token is no longer expiring, so no second refresh.
+     */
+    public function testExpiringRefreshIsSkippedWhenAnotherProcessAlreadyRefreshed(): void
+    {
+        $shop  = $this->shop(3600);
+        $token = $shop->getAccessTokens();
+        $this->shops->method('findOneBy')->willReturn($shop);
+        $this->em->expects(self::once())->method('refresh')->willReturnCallback(function (AccessTokens $t): void {
+            $t->setAccessToken('fresh-from-db')->setExpiresAt(new \DateTimeImmutable('+90 days'));
+        });
+        $this->em->expects(self::never())->method('flush');
+
+        $api = $this->controller();
+        $api->initFromRequest(['shop' => 'shop-1'], false);
+
+        self::assertSame([], $this->http, 'no refresh_token call');
+        self::assertSame('fresh-from-db', $api->getHttpClient()->getToken());
+        self::assertSame('fresh-from-db', $token->getAccessToken());
+    }
+
+    /**
+     * 401 after another process rotated the token: reuse the token from the database
+     * instead of spending (the already used) refresh token.
+     */
+    public function testUnauthorizedReusesTokenRefreshedByAnotherProcess(): void
+    {
+        $shop = $this->shop(90 * 86400);
+        $this->shops->method('findOneBy')->willReturn($shop);
+        $this->em->method('refresh')->willReturnCallback(function (AccessTokens $t): void {
+            $t->setAccessToken('rotated-elsewhere')->setRefreshToken('r-elsewhere');
+        });
+        $this->em->expects(self::never())->method('flush');
+        $this->responses = [
+            new MockResponse('{"error":"unauthorized_client"}', ['http_code' => 401]),
+            new MockResponse('{"product_id":1}'),
+        ];
+
+        $api = $this->controller();
+        $api->initFromRequest(['shop' => 'shop-1'], false);
+        $api->product->get(1);
+
+        self::assertCount(2, $this->http);
+        self::assertStringNotContainsString('oauth/token', $this->http[1]['url']);
+        self::assertSame('rotated-elsewhere', $api->getHttpClient()->getToken());
+    }
+
     // --- refreshToken (cron) ---------------------------------------------------
+
+    public function testRefreshTokenOfShopWithoutTokenThrowsShopNotConnected(): void
+    {
+        $this->expectException(ShopNotConnectedException::class);
+        $this->controller()->refreshToken((new Shops())->setShop('shop-1'));
+    }
 
     public function testRefreshTokenOnlyRefreshesWhenNeeded(): void
     {
@@ -237,6 +328,13 @@ final class ApiControllerTest extends TestCase
         $this->expectException(\InvalidArgumentException::class);
         $this->expectExceptionMessage('Prodcut');
         $this->controller()->prodcut;
+    }
+
+    public function testResourceBeforeInitIsAClearLogicError(): void
+    {
+        $this->expectException(\LogicException::class);
+        $this->expectExceptionMessage('initFromRequest()');
+        $this->controller()->product;
     }
 
     public function testBindShopSetsContextWithoutTouchingClient(): void

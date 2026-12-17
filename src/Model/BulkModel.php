@@ -24,6 +24,10 @@ final class BulkModel extends RequestModel
     {
         if ($this->bulk instanceof ResourceInterface) {
             if ('get' === $method || 'put' === $method || 'post' === $method || 'delete' === $method) {
+                // check before adding, so a failed call leaves the batch intact
+                if (count($this->body) >= $this->bulkLimit) {
+                    throw new \Exception('Bulk body request limit exceeded', 10);
+                }
                 if (isset($var[1])) {
                     $this->body[] = $this->bulk->$method($var[0], $var[1]);
                 } elseif (isset($var[0])) {

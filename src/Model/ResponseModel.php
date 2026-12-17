@@ -39,10 +39,31 @@ class ResponseModel
         return $this->body;
     }
 
+    /**
+     * Decoded body as an array. Shoper answers POST with the new object's id ("123")
+     * and PUT/DELETE with "true"; such scalar bodies are wrapped: [123], [true].
+     * Use getData() for the raw decoded value or getId() after a POST.
+     */
     public function toArray(): array
     {
-        if ($this->body === '') {
+        $decoded = $this->getData();
+
+        if (null === $decoded) {
             return [];
+        }
+
+        return is_array($decoded) ? $decoded : [$decoded];
+    }
+
+    /**
+     * Decoded body as-is: array, int, bool, string or null (empty body / "null").
+     *
+     * @throws \RuntimeException when the body is not valid JSON
+     */
+    public function getData(): mixed
+    {
+        if ($this->body === '') {
+            return null;
         }
 
         $decoded = json_decode($this->body, true);
@@ -53,7 +74,21 @@ class ResponseModel
             );
         }
 
-        return $decoded ?? [];
+        return $decoded;
+    }
+
+    /**
+     * ID of the created object after a POST (body "123"); null for other bodies.
+     */
+    public function getId(): ?int
+    {
+        $data = $this->getData();
+
+        if (is_int($data) || (is_string($data) && ctype_digit($data))) {
+            return (int) $data;
+        }
+
+        return null;
     }
 
     public function getBodyArray(): array

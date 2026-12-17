@@ -7,6 +7,7 @@ use PanKrok\ShoperAppstoreBundle\Controller\API\Client\BasicAuth;
 use PanKrok\ShoperAppstoreBundle\Controller\API\Client\Bearer;
 use PanKrok\ShoperAppstoreBundle\Controller\API\Client\OAuth;
 use PanKrok\ShoperAppstoreBundle\Controller\HttpClient;
+use PanKrok\ShoperAppstoreBundle\Exception\InvalidRefreshTokenException;
 use PanKrok\ShoperAppstoreBundle\Exception\ShoperApiException;
 use PHPUnit\Framework\TestCase;
 use Symfony\Component\HttpClient\MockHttpClient;
@@ -75,6 +76,37 @@ final class AdaptersTest extends TestCase
 
         $this->expectException(\LogicException::class);
         $client->refresh();
+    }
+
+    public function testOAuthRejectedRefreshTokenIsInvalidRefreshTokenException(): void
+    {
+        $client = new OAuth(['entrypoint' => 'https://shop', 'options' => ['appId' => 'id', 'appSecret' => 'secret']]);
+        $client->setRefreshToken('r1');
+        $client->setHttpClient($this->http(new MockResponse('{"error":"invalid_grant","error_description":"Invalid refresh token"}', ['http_code' => 400])));
+
+        try {
+            $client->refresh();
+            self::fail('expected exception');
+        } catch (InvalidRefreshTokenException $e) {
+            self::assertInstanceOf(ShoperApiException::class, $e, 'existing catch blocks still match');
+            self::assertSame(400, $e->getStatusCode());
+            self::assertSame('invalid_grant', $e->getShoperError());
+        }
+    }
+
+    public function testOAuthRefreshServerErrorStaysPlainShoperApiException(): void
+    {
+        $client = new OAuth(['entrypoint' => 'https://shop', 'options' => ['appId' => 'id', 'appSecret' => 'secret']]);
+        $client->setRefreshToken('r1');
+        $client->setHttpClient($this->http(new MockResponse('{"error":"server_error"}', ['http_code' => 500])));
+
+        try {
+            $client->refresh();
+            self::fail('expected exception');
+        } catch (ShoperApiException $e) {
+            self::assertNotInstanceOf(InvalidRefreshTokenException::class, $e);
+            self::assertSame(500, $e->getStatusCode());
+        }
     }
 
     public function testOAuthErrorResponseBecomesShoperApiException(): void

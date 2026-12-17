@@ -4,6 +4,7 @@ namespace PanKrok\ShoperAppstoreBundle\Command;
 
 use Doctrine\Common\Collections\Criteria;
 use PanKrok\ShoperAppstoreBundle\Controller\ApiController;
+use PanKrok\ShoperAppstoreBundle\Exception\InvalidRefreshTokenException;
 use PanKrok\ShoperAppstoreBundle\Repository\AccessTokensRepository;
 use Symfony\Component\Console\Attribute\AsCommand;
 use Symfony\Component\Console\Command\Command;
@@ -58,9 +59,17 @@ class TokenRefreshCommand extends Command
         $failed = 0;
         foreach ($tokens as $token) {
             $shop = $token->getShop();
+            // An orphaned token (shop row gone) cannot be refreshed - and reporting it
+            // below would call a method on null outside the try block.
+            if (null === $shop) {
+                continue;
+            }
             try {
                 $this->api->refreshToken($shop);
                 $io->writeln(sprintf(' <info>✓</info> %s', $shop->getShop()));
+            } catch (InvalidRefreshTokenException $e) {
+                $io->writeln(sprintf(' <error>✗</error> %s — refresh token rejected, the shop has to reinstall the app (%s)', $shop->getShop(), $e->getMessage()));
+                ++$failed;
             } catch (\Throwable $e) {
                 $io->writeln(sprintf(' <error>✗</error> %s — %s', $shop->getShop(), $e->getMessage()));
                 ++$failed;

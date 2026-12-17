@@ -83,6 +83,14 @@ final class TokenRefreshCommandTest extends TestCase
         self::assertStringContainsString('All tokens refreshed', $tester->getDisplay());
     }
 
+    public function testOrphanedTokenWithoutShopIsSkipped(): void
+    {
+        $tester = $this->tester([new AccessTokens(), self::token('a')]);
+        $this->api->expects(self::once())->method('refreshToken');
+
+        self::assertSame(Command::SUCCESS, $tester->execute([]));
+    }
+
     public function testFailuresAreReportedPerShopAndExitCodeIsFailure(): void
     {
         $tester = $this->tester([self::token('good'), self::token('bad')]);

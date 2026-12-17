@@ -73,6 +73,20 @@ $webhook->checksum($request, 'your-secret', false);
 $api = $webhook->getApiClient();
 ```
 
+## Verifying only the signature
+
+`WebhookVerifier` (a service built from `appstoreSecret`) checks the signature without touching the database or the API — useful when you queue the webhook for later processing:
+
+```php
+use PanKrok\ShoperAppstoreBundle\Webhook\WebhookVerifier;
+
+public function __invoke(Request $request, WebhookVerifier $verifier): Response
+{
+    $verifier->verifyRequest($request, 'your-webhook-secret'); // throws InvalidWebhookChecksumException
+    // or: $verifier->verify($webhookId, $rawBody, $signature, 'your-webhook-secret', $license)
+}
+```
+
 ## Obtaining the API client
 
 ```php

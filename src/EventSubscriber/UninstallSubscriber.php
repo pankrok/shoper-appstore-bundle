@@ -26,6 +26,8 @@ class UninstallSubscriber implements EventSubscriberInterface
         if (($shop = $this->shopsRepository->findOneBy(['shop' => $payload['shop']])) !== null) {
             if (($token = $shop->getAccessTokens()) !== null) {
                 $this->em->remove($token);
+                // Keep the in-memory object consistent for listeners running after us.
+                $shop->setAccessTokens(null);
             }
 
             $shop->setInstalled(false);

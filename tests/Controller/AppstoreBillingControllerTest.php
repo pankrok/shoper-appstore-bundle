@@ -108,11 +108,24 @@ final class AppstoreBillingControllerTest extends TestCase
         self::assertSame([], $this->dispatched);
     }
 
-    public function testUnknownActionThrows(): void
+    public function testUnknownSignedActionIsAcknowledgedSoShoperDoesNotResend(): void
     {
-        $this->expectException(\InvalidArgumentException::class);
-        $this->expectExceptionMessage('does_not_exist');
+        $response = $this->controller()->init(self::sign(['action' => 'does_not_exist', 'shop' => 'shop-1']));
 
-        $this->controller()->init(self::sign(['action' => 'does_not_exist', 'shop' => 'shop-1']));
+        self::assertSame(200, $response->getStatusCode());
+        self::assertSame([], $this->dispatched);
+    }
+
+    public function testMissingHashIs403WithoutWarnings(): void
+    {
+        self::assertSame(403, $this->controller()->init(['action' => 'install', 'shop' => 'shop-1'])->getStatusCode());
+        self::assertSame([], $this->dispatched);
+    }
+
+    public function testMissingOrInvalidActionIs400(): void
+    {
+        self::assertSame(400, $this->controller()->init(self::sign(['shop' => 'shop-1']))->getStatusCode());
+        self::assertSame(400, $this->controller()->init(self::sign(['action' => 'Foo\\Bar', 'shop' => 'shop-1']))->getStatusCode());
+        self::assertSame([], $this->dispatched);
     }
 }
