@@ -4,6 +4,7 @@ namespace PanKrok\ShoperAppstoreBundle\Command;
 
 use Doctrine\Common\Collections\Criteria;
 use PanKrok\ShoperAppstoreBundle\Controller\ApiController;
+use PanKrok\ShoperAppstoreBundle\Error\ErrorCode;
 use PanKrok\ShoperAppstoreBundle\Exception\InvalidRefreshTokenException;
 use PanKrok\ShoperAppstoreBundle\Repository\AccessTokensRepository;
 use Symfony\Component\Console\Attribute\AsCommand;
@@ -68,10 +69,10 @@ class TokenRefreshCommand extends Command
                 $this->api->refreshToken($shop);
                 $io->writeln(sprintf(' <info>✓</info> %s', $shop->getShop()));
             } catch (InvalidRefreshTokenException $e) {
-                $io->writeln(sprintf(' <error>✗</error> %s — refresh token rejected, the shop has to reinstall the app (%s)', $shop->getShop(), $e->getMessage()));
+                $io->writeln(sprintf(' <error>✗</error> %s — refresh token rejected, the shop has to reinstall the app (%s) [%s]', $shop->getShop(), $e->getMessage(), ErrorCode::fromThrowable($e)));
                 ++$failed;
             } catch (\Throwable $e) {
-                $io->writeln(sprintf(' <error>✗</error> %s — %s', $shop->getShop(), $e->getMessage()));
+                $io->writeln(sprintf(' <error>✗</error> %s — %s [%s]', $shop->getShop(), $e->getMessage(), ErrorCode::fromThrowable($e)));
                 ++$failed;
             }
         }

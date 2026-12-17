@@ -36,6 +36,7 @@ final class BundleWiringTest extends TestCase
         self::assertStringStartsWith('https://dcsaascdn.net/js/dc-sdk-', $config['jssdk']);
         self::assertSame(['maxRetries' => 3, 'throttle' => true, 'retryServerErrors' => true], $config['rateLimit']);
         self::assertSame(['timeout' => 30.0, 'maxDuration' => 120.0], $config['http']);
+        self::assertSame(['catchAll' => true], $config['errors']);
     }
 
     public function testConfigurationAcceptsRateLimitOverrides(): void

@@ -9,6 +9,7 @@ use PanKrok\ShoperAppstoreBundle\Controller\API\Client\BearerInterface;
 use PanKrok\ShoperAppstoreBundle\Controller\API\Client\OAuth;
 use PanKrok\ShoperAppstoreBundle\Entity\AccessTokens;
 use PanKrok\ShoperAppstoreBundle\Entity\Shops;
+use PanKrok\ShoperAppstoreBundle\Exception\InvalidHashException;
 use PanKrok\ShoperAppstoreBundle\Exception\ShopNotConnectedException;
 use PanKrok\ShoperAppstoreBundle\Repository\ShopsRepository;
 use Symfony\Component\DependencyInjection\ParameterBag\ParameterBagInterface;
@@ -85,7 +86,7 @@ class ApiController
         $this->requestParams = $params;
 
         if (false === $this->verifyHash($checkHash)) {
-            throw new \Exception('Invalid hash');
+            throw new InvalidHashException();
         }
 
         $shop = $this->shopsRepository->findOneBy(['shop' => $params['shop']]);

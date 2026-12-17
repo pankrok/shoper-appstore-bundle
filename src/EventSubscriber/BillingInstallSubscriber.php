@@ -40,7 +40,8 @@ class BillingInstallSubscriber implements EventSubscriberInterface
             $this->dispatcher->dispatch($event, $eventName::NAME);
         } else {
             // debug log
-            throw new \Exception('Can\'t find '.$payload['shop'].' shop in database');
+            // ShopNotConnectedException (SA-101) extends \Exception, so existing catch blocks still match
+            throw new \PanKrok\ShoperAppstoreBundle\Exception\ShopNotConnectedException((string) $payload['shop'], 'shop_not_found', 'Can\'t find '.$payload['shop'].' shop in database');
         }
     }
 

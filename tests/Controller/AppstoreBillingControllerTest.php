@@ -116,6 +116,17 @@ final class AppstoreBillingControllerTest extends TestCase
         self::assertSame([], $this->dispatched);
     }
 
+    public function testRejectedMessagesCarryErrorCodeAndReference(): void
+    {
+        $bad = $this->controller()->init(['action' => 'install', 'shop' => 'shop-1', 'hash' => 'wrong']);
+        self::assertMatchesRegularExpression('/^SA-301 [0-9A-F]{4}-[0-9A-F]{4}$/', $bad->getContent());
+        self::assertSame('SA-301', $bad->headers->get('X-Appstore-Error-Code'));
+
+        self::assertStringStartsWith('SA-302 ', $this->controller()->init(self::sign(['shop' => 'shop-1']))->getContent());
+        self::assertStringStartsWith('SA-304 ', $this->controller(null)->init(['action' => 'install'])->getContent());
+        self::assertSame('', $this->controller()->init(self::sign(['action' => 'does_not_exist', 'shop' => 'shop-1']))->getContent(), '200 stays empty');
+    }
+
     public function testMissingHashIs403WithoutWarnings(): void
     {
         self::assertSame(403, $this->controller()->init(['action' => 'install', 'shop' => 'shop-1'])->getStatusCode());

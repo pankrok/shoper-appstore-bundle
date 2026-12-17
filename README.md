@@ -148,3 +148,4 @@ vendor/bin/phpunit
 | Shoper Controller | [docs/SHOPERCONTROLLER.md](docs/SHOPERCONTROLLER.md) |
 | Twig filters | [docs/TWIGFILTERS.md](docs/TWIGFILTERS.md) |
 | Webhooks | [docs/WEBHOOK.md](docs/WEBHOOK.md) |
+| Error codes (SA-xxx) | [docs/ERRORS.md](docs/ERRORS.md) |
