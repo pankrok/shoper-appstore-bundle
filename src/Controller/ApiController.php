@@ -2,17 +2,22 @@
 
 namespace PanKrok\ShoperAppstoreBundle\Controller;
 
+use Doctrine\DBAL\LockMode;
 use Doctrine\ORM\EntityManagerInterface;
 use PanKrok\ShoperAppstoreBundle\Controller\API\Client;
 use PanKrok\ShoperAppstoreBundle\Controller\API\Client\BearerInterface;
 use PanKrok\ShoperAppstoreBundle\Controller\API\Client\OAuth;
 use PanKrok\ShoperAppstoreBundle\Entity\AccessTokens;
 use PanKrok\ShoperAppstoreBundle\Entity\Shops;
+use PanKrok\ShoperAppstoreBundle\Exception\ShopNotConnectedException;
 use PanKrok\ShoperAppstoreBundle\Repository\ShopsRepository;
 use Symfony\Component\DependencyInjection\ParameterBag\ParameterBagInterface;
 
 class ApiController
 {
+    /** Tokens expiring within this window are refreshed proactively (seconds). */
+    public const REFRESH_WINDOW = 86400;
+
     protected ?BearerInterface $client = null;
     protected array $apiOptions = [];
     protected array $requestParams = [];
@@ -50,6 +55,13 @@ class ApiController
             ));
         }
 
+        if (null === $this->client) {
+            throw new \LogicException(sprintf(
+                'Cannot use API resource "%s": no API client yet. Call initFromRequest(), refreshToken() or useBasicAuth() first.',
+                $property
+            ));
+        }
+
         return new $class($this->client);
     }
 
@@ -61,6 +73,8 @@ class ApiController
      * Initialise shop context from Shoper iframe query parameters.
      * Verifies the HMAC hash by default, then sets up the OAuth client.
      * Automatically refreshes the token if it expires within 24 hours.
+     *
+     * @throws ShopNotConnectedException when the shop is unknown or has no token
      */
     public function initFromRequest(array $params, bool $checkHash = true): void
     {
@@ -74,33 +88,24 @@ class ApiController
             throw new \Exception('Invalid hash');
         }
 
-        $this->activeShop = $this->shopsRepository->findOneBy(['shop' => $params['shop']]);
-        $this->shopUrl = $this->activeShop->getShopUrl();
-        $token = $this->activeShop->getAccessTokens();
-
-        $this->client = $this->createClient(Client::ADAPTER_OAUTH);
-        $this->bindTokenToClient($token);
-
-        if ($this->client->isExpiredFromTimestamp(time() + 60 * 60 * 24)) {
-            $this->performTokenRefresh($token);
+        $shop = $this->shopsRepository->findOneBy(['shop' => $params['shop']]);
+        if (null === $shop) {
+            throw ShopNotConnectedException::shopNotFound((string) $params['shop']);
         }
+
+        $this->activeShop = $shop;
+        $this->connect($shop);
     }
 
     /**
      * Refresh the OAuth token for a given shop.
      * Used primarily by the CRON command.
+     *
+     * @throws ShopNotConnectedException when the shop has no token
      */
     public function refreshToken(Shops $shop): void
     {
-        $this->shopUrl = $shop->getShopUrl();
-        $token = $shop->getAccessTokens();
-
-        $this->client = $this->createClient(Client::ADAPTER_OAUTH);
-        $this->bindTokenToClient($token);
-
-        if ($this->client->isExpiredFromTimestamp(time() + 60 * 60 * 24)) {
-            $this->performTokenRefresh($token);
-        }
+        $this->connect($shop);
     }
 
     /**
@@ -281,13 +286,19 @@ class ApiController
             return true;
         }
 
+        // A request without the signed parameters is simply not authentic -
+        // it must not end with an "Undefined array key" warning.
+        if (!isset($this->requestParams['hash'], $this->apiOptions['appstoreSecret'])) {
+            return false;
+        }
+
         $params = [
-            'place'     => $this->requestParams['place'],
+            'place'     => $this->requestParams['place'] ?? '',
             'shop'      => $this->requestParams['shop'],
-            'timestamp' => $this->requestParams['timestamp'],
+            'timestamp' => $this->requestParams['timestamp'] ?? '',
         ];
 
-        $sentHash = $this->requestParams['hash'];
+        $sentHash = (string) $this->requestParams['hash'];
         ksort($params);
 
         $paramPairs = [];
@@ -301,20 +312,72 @@ class ApiController
     }
 
     /**
-     * Loads the stored token into the OAuth client and wires the persistence
-     * callback used when the client refreshes the token on its own (401 recovery).
+     * Creates the OAuth client for the shop and refreshes its token when it is about to expire.
+     */
+    private function connect(Shops $shop): void
+    {
+        $token = $shop->getAccessTokens();
+        if (null === $token) {
+            throw ShopNotConnectedException::tokenMissing((string) $shop->getShop());
+        }
+
+        $this->shopUrl = $shop->getShopUrl();
+        $this->client = $this->createClient(Client::ADAPTER_OAUTH);
+        $this->bindTokenToClient($token);
+
+        if ($this->client->isExpiredFromTimestamp(time() + self::REFRESH_WINDOW)) {
+            $this->refreshLocked(
+                $token,
+                fn() => $this->client->isExpiredFromTimestamp(time() + self::REFRESH_WINDOW)
+            );
+        }
+    }
+
+    /**
+     * Loads the stored token into the OAuth client and wires the 401 recovery:
+     * the client asks this controller to refresh, so it happens under the same lock.
      */
     private function bindTokenToClient(AccessTokens $token): void
     {
-        $this->client->setToken($token->getAccessToken());
-        $this->client->setRefreshToken($token->getRefreshToken());
-        $this->client->setExpired($token->getExpiresAt()->getTimestamp());
+        $this->client->setToken((string) $token->getAccessToken());
+        $this->client->setRefreshToken((string) $token->getRefreshToken());
+        $this->client->setExpired($token->getExpiresAt()?->getTimestamp() ?? 0);
         $this->client->setOnTokenRefreshed(fn(array $data) => $this->persistRefreshedToken($token, $data));
+
+        if ($this->client instanceof OAuth) {
+            $this->client->setTokenRefresher(function () use ($token): bool {
+                // The token used for the rejected request. If the database already holds
+                // a different one, another process has refreshed it - reuse, don't refresh.
+                $rejected = $this->client->getToken();
+                $this->refreshLocked($token, static fn() => $token->getAccessToken() === $rejected);
+
+                return true;
+            });
+        }
     }
 
-    private function performTokenRefresh(AccessTokens $token): void
+    /**
+     * Refreshes the token while holding a row lock on it (SELECT ... FOR UPDATE).
+     *
+     * The CRON command, the panel and the 401 recovery can all try to refresh the same
+     * token at once, each with the same refresh_token. The lock makes them queue up;
+     * after acquiring it the token is re-read from the database, and $stillNeeded
+     * decides whether the refresh is still required or another process already did it.
+     *
+     * @param callable(): bool $stillNeeded evaluated after the reload, with the client re-bound
+     */
+    private function refreshLocked(AccessTokens $token, callable $stillNeeded): void
     {
-        $this->persistRefreshedToken($token, $this->client->refresh()->toArray());
+        $this->em->wrapInTransaction(function () use ($token, $stillNeeded): void {
+            $this->em->refresh($token, LockMode::PESSIMISTIC_WRITE);
+            $this->bindTokenToClient($token);
+
+            if (!$stillNeeded()) {
+                return;
+            }
+
+            $this->persistRefreshedToken($token, $this->client->refresh()->toArray());
+        });
     }
 
     private function persistRefreshedToken(AccessTokens $token, array $refreshed): void
@@ -323,7 +386,8 @@ class ApiController
         $token->setExpiresAt(new \DateTimeImmutable('@' . (time() + $expiresIn)));
         $token->setCreatedAt(new \DateTimeImmutable('now'));
         $token->setAccessToken($refreshed['access_token']);
-        $token->setRefreshToken($refreshed['refresh_token']);
+        // Shoper normally rotates the refresh token; keep the old one if it does not.
+        $token->setRefreshToken($refreshed['refresh_token'] ?? (string) $token->getRefreshToken());
         $this->em->flush();
 
         $this->client->setToken($token->getAccessToken());

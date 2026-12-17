@@ -63,8 +63,37 @@ final class ModelEdgeCasesTest extends TestCase
             $bulk->product->get($i);
         }
 
-        $this->expectExceptionMessage('limit exceeded');
-        $bulk->product->get(26);
+        try {
+            $bulk->product->get(26);
+            self::fail('expected limit exception');
+        } catch (\Exception $e) {
+            self::assertStringContainsString('limit exceeded', $e->getMessage());
+        }
+
+        $body = (new \ReflectionProperty(BulkModel::class, 'body'))->getValue($bulk);
+        self::assertCount(25, $body, 'the rejected 26th call is not added to the batch');
+    }
+
+    public function testResponseModelHandlesScalarBodiesFromPostAndPut(): void
+    {
+        $post = new ResponseModel(200, [], '123');
+        self::assertSame([123], $post->toArray());
+        self::assertSame(123, $post->getData());
+        self::assertSame(123, $post->getId());
+
+        $put = new ResponseModel(200, [], 'true');
+        self::assertSame([true], $put->getBodyArray());
+        self::assertTrue($put->getData());
+        self::assertNull($put->getId());
+
+        self::assertSame([], (new ResponseModel(200, [], ''))->toArray());
+        self::assertSame([], (new ResponseModel(200, [], 'null'))->toArray());
+        self::assertSame(['id' => 5], (new ResponseModel(200, [], '{"id":5}'))->toArray());
+    }
+
+    public function testShopToStringWithoutIdentifier(): void
+    {
+        self::assertSame('', (string) new Shops());
     }
 
     public function testBulkForwardsConfigurationCallsToResourceAndSendsOnce(): void

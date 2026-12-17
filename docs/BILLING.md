@@ -41,6 +41,8 @@ class BillingController extends AbstractController
 }
 ```
 
+Responses of `init()`: `200` after the events were dispatched, `400` without `appstoreSecret` or a valid `action`, `403` for a missing or wrong `hash`. A correctly signed message with an action the bundle does not know is answered with `200` and logged (warning), so Shoper does not resend it. Any other status makes Shoper resend the message, so keep event listeners from throwing.
+
 > The route name **must** start with `billing_` — the bundle's `RequestSubscriber` skips HMAC verification for billing routes to allow Shoper's server-to-server calls through.
 
 ## Reacting to billing events

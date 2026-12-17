@@ -14,3 +14,8 @@ services:
             - '../src/Maker/'
             - '../src/Model/'
             - '../src/ShoperAppstoreBundle.php'
+            - '../src/Webhook/'
+
+    PanKrok\ShoperAppstoreBundle\Webhook\WebhookVerifier:
+        factory: ['PanKrok\ShoperAppstoreBundle\Webhook\WebhookVerifier', 'fromConfig']
+        arguments: ['%appstore%']

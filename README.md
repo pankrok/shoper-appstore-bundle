@@ -67,8 +67,12 @@ shoper_appstore:
 shoper_appstore:
     # ...
     rateLimit:
-        maxRetries: 3   # retries after HTTP 429, honouring Retry-After (0 disables)
-        throttle: true  # wait when the shop reports a full X-SHOP-API-* bucket
+        maxRetries: 3            # retries after HTTP 429 (and 5xx, see below), honouring Retry-After (0 disables)
+        throttle: true           # wait when the shop reports a full X-SHOP-API-* bucket
+        retryServerErrors: true  # retry GET/PUT/DELETE after 408/5xx and network errors (POST is never retried)
+    http:
+        timeout: 30              # idle timeout of one API request, seconds
+        maxDuration: 120         # total time limit of one API request, seconds (0 = none)
 ```
 
 ## Token refresh CRON

@@ -76,7 +76,37 @@ final class TwigExtensionsTest extends TestCase
     {
         $request = new Request(['shop' => 's1'], [], [], [], [], ['REQUEST_URI' => '/app']);
 
-        self::assertSame('/order?id=5#rel?shop=s1', $this->pathFunction($request)->getPath('order', ['id' => 5], true));
+        self::assertSame('/order?id=5&shop=s1#rel', $this->pathFunction($request)->getPath('order', ['id' => 5], true));
+    }
+
+    public function testPathEncodesRequestParamsSoTheyCannotInjectHtml(): void
+    {
+        $request = new Request(['shop' => 's1', 'x' => '"><script>alert(1)</script>'], [], [], [], [], ['REQUEST_URI' => '/app']);
+        $twig    = new Environment(new ArrayLoader(['t' => "<a href=\"{{ path('orders') }}\">"]));
+        $twig->addExtension($this->pathFunction($request));
+
+        $html = $twig->render('t');
+        self::assertStringNotContainsString('<script>', $html);
+        self::assertSame('<a href="/orders?shop=s1&x=%22%3E%3Cscript%3Ealert%281%29%3C%2Fscript%3E">', $html);
+    }
+
+    public function testPathRouteParamsWinOverRequestParams(): void
+    {
+        $request = new Request(['shop' => 's1', 'page' => '1'], [], [], [], [], ['REQUEST_URI' => '/app']);
+
+        self::assertSame('/orders?page=2&shop=s1', $this->pathFunction($request)->getPath('orders', ['page' => 2]));
+    }
+
+    public function testPathReadsTheCurrentRequestOnEveryCall(): void
+    {
+        $stack     = new RequestStack();
+        $generator = $this->createMock(UrlGeneratorInterface::class);
+        $generator->method('generate')->willReturn('/orders');
+        $path = new PathFunction($stack, $generator);
+
+        self::assertSame('/orders', $path->getPath('orders'));
+        $stack->push(new Request(['shop' => 's2'], [], [], [], [], ['REQUEST_URI' => '/app']));
+        self::assertSame('/orders?shop=s2', $path->getPath('orders'));
     }
 
     public function testPathIsPlainWithoutRequestOrInsideProfiler(): void

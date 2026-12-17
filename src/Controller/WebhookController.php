@@ -3,6 +3,7 @@
 namespace PanKrok\ShoperAppstoreBundle\Controller;
 
 use PanKrok\ShoperAppstoreBundle\Exception\InvalidWebhookChecksumException;
+use PanKrok\ShoperAppstoreBundle\Webhook\WebhookVerifier;
 use Symfony\Component\HttpFoundation\Request;
 
 class WebhookController
@@ -24,30 +25,15 @@ class WebhookController
      * For Appstore apps the secret is derived per shop:
      * hmac_sha512("<shop license>:<webhook secret>", appstoreSecret).
      *
+     * Use WebhookVerifier directly to only check the signature (no database/API access).
+     *
      * @throws InvalidWebhookChecksumException
      */
     public function checksum(Request $request, string $secret, bool $appstore = true): Request
     {
-        $data      = $request->getContent();
-        $webhookId = $request->headers->get('X-WEBHOOK-ID');
-        $signature = $request->headers->get('X-WEBHOOK-SHA1');
-        $license   = $request->headers->get('X-SHOP-LICENSE');
+        WebhookVerifier::fromConfig($this->options)->verifyRequest($request, $secret, $appstore);
 
-        if ('' === $data || null === $webhookId || null === $signature) {
-            throw new InvalidWebhookChecksumException('Missing webhook payload or signature headers.');
-        }
-
-        if ($appstore) {
-            if (null === $license) {
-                throw new InvalidWebhookChecksumException('Missing X-SHOP-LICENSE header on Appstore webhook.');
-            }
-            $secret = hash_hmac('sha512', $license . ':' . $secret, $this->options['appstoreSecret']);
-        }
-
-        if (!hash_equals(sha1($webhookId . ':' . $secret . ':' . $data), $signature)) {
-            throw new InvalidWebhookChecksumException('Webhook signature mismatch.');
-        }
-
+        $license = $request->headers->get('X-SHOP-LICENSE');
         if (null !== $license) {
             $this->api = $this->apiController;
             $this->api->initFromRequest(['shop' => $license], false);

@@ -10,28 +10,19 @@ use Twig\Node\Expression\ConstantExpression;
 use Twig\Node\Node;
 use Twig\TwigFunction;
 
+/**
+ * Replaces Twig's path() so every link keeps the Shoper iframe parameters
+ * (shop, place, timestamp, hash, ...) of the current request.
+ */
 class PathFunction extends AbstractExtension
 {
     protected $generator;
-    protected $params = '';
+    protected $requestStack;
 
     public function __construct(RequestStack $requestStack, UrlGeneratorInterface $generator)
     {
-        $param_array = [];
-        $this->generator = $generator;
-        if (isset($requestStack->getCurrentRequest()->query)) {
-            $params = $requestStack->getCurrentRequest()->query->all();
-            if (is_array($params)) {
-                foreach ($params as $k => $v) {
-                    $param_array[] = $k.'='.$v;
-                }
-                $param_string = join('&', $param_array);
-                $routeName = $requestStack->getCurrentRequest()->server->get('REQUEST_URI');
-                if (false === strpos($routeName, '_profiler')) {
-                    $this->params = '?'.$param_string;
-                }
-            }
-        }
+        $this->requestStack = $requestStack;
+        $this->generator    = $generator;
     }
 
     public function getFunctions()
@@ -45,7 +36,43 @@ class PathFunction extends AbstractExtension
     {
         $path = $this->generator->generate($name, $parameters, $relative ? UrlGeneratorInterface::RELATIVE_PATH : UrlGeneratorInterface::ABSOLUTE_PATH);
 
-        return $path.$this->params;
+        return $this->appendRequestQuery($path);
+    }
+
+    /**
+     * Appends the current request's query parameters, URL-encoded (the output is marked
+     * HTML-safe, so raw values would allow reflected XSS). Parameters already present in
+     * the generated URL win, and a "#fragment" stays at the end.
+     */
+    protected function appendRequestQuery(string $path): string
+    {
+        $request = $this->requestStack->getCurrentRequest();
+        if (null === $request || str_contains((string) $request->server->get('REQUEST_URI'), '_profiler')) {
+            return $path;
+        }
+
+        $extra = $request->query->all();
+        if ([] === $extra) {
+            return $path;
+        }
+
+        $fragment = '';
+        if (false !== ($hashPos = strpos($path, '#'))) {
+            $fragment = substr($path, $hashPos);
+            $path     = substr($path, 0, $hashPos);
+        }
+
+        $existing = [];
+        if (false !== ($queryPos = strpos($path, '?'))) {
+            parse_str(substr($path, $queryPos + 1), $existing);
+        }
+
+        $query = http_build_query(array_diff_key($extra, $existing), '', '&', PHP_QUERY_RFC3986);
+        if ('' === $query) {
+            return $path . $fragment;
+        }
+
+        return $path . (false === $queryPos ? '?' : '&') . $query . $fragment;
     }
 
     public function isUrlGenerationSafe(Node $argsNode): array

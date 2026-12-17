@@ -107,6 +107,7 @@ final class LifecycleSubscribersTest extends TestCase
         self::assertSame('acc', $token->getAccessToken());
         self::assertSame('ref', $token->getRefreshToken());
         self::assertSame($shop, $token->getShop());
+        self::assertSame($token, $shop->getAccessTokens(), 'inverse side set - post_install listeners see the token');
         self::assertEqualsWithDelta(time() + 100, $token->getExpiresAt()->getTimestamp(), 2);
 
         self::assertCount(1, $this->dispatched);
@@ -123,13 +124,18 @@ final class LifecycleSubscribersTest extends TestCase
         $this->installSubscriber('{"access_token":"acc","refresh_token":"ref"}')
             ->onInstallAction(new InstallEvent(self::PAYLOAD));
 
-        self::assertSame([$oldToken], $this->removed);
+        // The token row is updated in place: remove + insert in one flush would break
+        // the unique index on access_tokens.shop_id (Doctrine inserts before deleting).
+        self::assertSame([], $this->removed);
+        self::assertSame($oldToken, $shop->getAccessTokens());
         self::assertTrue($shop->isInstalled());
         self::assertSame('https://shop-1.example', $shop->getShopUrl(), 'url refreshed from payload');
         self::assertSame('3', $shop->getVersion());
         self::assertSame($shop, $this->persisted[0]);
-        self::assertSame('acc', $this->persisted[1]->getAccessToken());
-        self::assertEqualsWithDelta(time() + OAuth::DEFAULT_EXPIRES_IN, $this->persisted[1]->getExpiresAt()->getTimestamp(), 2, 'missing expires_in → 90 days');
+        self::assertSame($oldToken, $this->persisted[1]);
+        self::assertSame('acc', $oldToken->getAccessToken());
+        self::assertSame('ref', $oldToken->getRefreshToken());
+        self::assertEqualsWithDelta(time() + OAuth::DEFAULT_EXPIRES_IN, $oldToken->getExpiresAt()->getTimestamp(), 2, 'missing expires_in → 90 days');
     }
 
     public function testInstallFailsWhenAuthCodeExchangeFails(): void
@@ -159,6 +165,7 @@ final class LifecycleSubscribersTest extends TestCase
         (new UninstallSubscriber($this->em, $this->shops))->onUninstallAction(new UninstallEvent(self::PAYLOAD));
 
         self::assertSame([$token], $this->removed);
+        self::assertNull($shop->getAccessTokens(), 'in-memory relation cleared for later listeners');
         self::assertFalse($shop->isInstalled());
         self::assertSame([$shop], $this->persisted);
     }

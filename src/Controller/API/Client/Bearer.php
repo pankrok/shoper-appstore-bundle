@@ -5,12 +5,20 @@ namespace PanKrok\ShoperAppstoreBundle\Controller\API\Client;
 use PanKrok\ShoperAppstoreBundle\Controller\HttpClient;
 use PanKrok\ShoperAppstoreBundle\Exception\ShoperApiException;
 use PanKrok\ShoperAppstoreBundle\Model\ResponseModel;
+use Symfony\Contracts\HttpClient\Exception\TransportExceptionInterface;
 use Symfony\Contracts\HttpClient\HttpClientInterface;
 use Symfony\Contracts\HttpClient\ResponseInterface;
 
 class Bearer implements BearerInterface
 {
     public const DEFAULT_MAX_RETRIES = 3;
+    public const DEFAULT_TIMEOUT = 30.0;
+    public const DEFAULT_MAX_DURATION = 120.0;
+    /** Upper bound for a single wait (Retry-After or backoff), in seconds. */
+    public const MAX_RETRY_DELAY = 60;
+    /** Transient statuses retried for idempotent requests (besides 429). */
+    public const RETRY_STATUS_CODES = [408, 500, 502, 503, 504];
+    protected const IDEMPOTENT_METHODS = ['GET', 'HEAD', 'PUT', 'DELETE', 'OPTIONS'];
 
     protected HttpClientInterface $client;
     protected array $options = [];
@@ -24,6 +32,11 @@ class Bearer implements BearerInterface
     protected int $maxRetries;
     /** Wait before sending when the leaky bucket reported by the API is full. */
     protected bool $throttle;
+    /** Retry idempotent requests after 5xx/408 and network errors (exponential backoff). */
+    protected bool $retryServerErrors;
+    /** Idle timeout and total time limit per request, in seconds (0 = no total limit). */
+    protected float $timeout;
+    protected float $maxDuration;
 
     /** @var callable(int): void */
     protected $sleeper;
@@ -45,6 +58,11 @@ class Bearer implements BearerInterface
         $rateLimit        = $this->options['rateLimit'] ?? [];
         $this->maxRetries = max(0, (int) ($rateLimit['maxRetries'] ?? self::DEFAULT_MAX_RETRIES));
         $this->throttle   = (bool) ($rateLimit['throttle'] ?? true);
+        $this->retryServerErrors = (bool) ($rateLimit['retryServerErrors'] ?? true);
+
+        $http              = $this->options['http'] ?? [];
+        $this->timeout     = max(0.0, (float) ($http['timeout'] ?? self::DEFAULT_TIMEOUT));
+        $this->maxDuration = max(0.0, (float) ($http['maxDuration'] ?? self::DEFAULT_MAX_DURATION));
         $this->sleeper    = static fn(int $seconds) => sleep($seconds);
     }
 
@@ -68,24 +86,44 @@ class Bearer implements BearerInterface
      *
      * - waits before sending if the previous response reported a full leaky bucket,
      * - retries after 429 honouring Retry-After (up to maxRetries),
+     * - retries idempotent requests (GET/PUT/DELETE) after 408/5xx and network errors
+     *   with exponential backoff (POST is never repeated, it could create duplicates),
      * - on 401 refreshes the OAuth token once (if the adapter supports it) and retries.
      *
      * @throws ShoperApiException on any non-200 response that could not be recovered
+     * @throws TransportExceptionInterface on network errors that could not be recovered
      */
     public function request($request, $bulk = false): ResponseModel
     {
         $url       = $this->entrypoint . '/webapi/rest/' . $request['url'];
         $options   = $request['options'] ?? [];
+        $method    = strtoupper($request['method']);
+        $retryable = $this->retryServerErrors && in_array($method, self::IDEMPOTENT_METHODS, true);
         $attempt   = 0;
         $refreshed = false;
+
+        $options['timeout'] ??= $this->timeout;
+        if ($this->maxDuration > 0) {
+            $options['max_duration'] ??= $this->maxDuration;
+        }
 
         while (true) {
             $this->throttleIfNeeded();
 
             $options['auth_bearer'] = $this->getToken();
-            $this->response = $this->client->request($request['method'], $url, $options);
 
-            $status  = $this->response->getStatusCode();
+            try {
+                $this->response = $this->client->request($request['method'], $url, $options);
+                $status         = $this->response->getStatusCode();
+            } catch (TransportExceptionInterface $e) {
+                if ($retryable && $attempt < $this->maxRetries) {
+                    ++$attempt;
+                    ($this->sleeper)($this->backoffSeconds($attempt));
+                    continue;
+                }
+                throw $e;
+            }
+
             $headers = $this->response->getHeaders(false);
             $this->rememberRateLimit($headers);
 
@@ -96,6 +134,12 @@ class Bearer implements BearerInterface
             if (429 === $status && $attempt < $this->maxRetries) {
                 ++$attempt;
                 ($this->sleeper)($this->retryAfterSeconds($headers));
+                continue;
+            }
+
+            if ($retryable && in_array($status, self::RETRY_STATUS_CODES, true) && $attempt < $this->maxRetries) {
+                ++$attempt;
+                ($this->sleeper)(isset($headers['retry-after'][0]) ? $this->retryAfterSeconds($headers) : $this->backoffSeconds($attempt));
                 continue;
             }
 
@@ -133,6 +177,21 @@ class Bearer implements BearerInterface
     public function setThrottle(bool $throttle): void
     {
         $this->throttle = $throttle;
+    }
+
+    public function setRetryServerErrors(bool $retry): void
+    {
+        $this->retryServerErrors = $retry;
+    }
+
+    /**
+     * @param float $timeout     idle timeout in seconds
+     * @param float $maxDuration total time limit in seconds, 0 = none
+     */
+    public function setTimeouts(float $timeout, float $maxDuration = 0.0): void
+    {
+        $this->timeout     = max(0.0, $timeout);
+        $this->maxDuration = max(0.0, $maxDuration);
     }
 
     /**
@@ -190,11 +249,29 @@ class Bearer implements BearerInterface
         }
     }
 
+    /**
+     * Retry-After as seconds or an HTTP date; at least 1 s, at most MAX_RETRY_DELAY.
+     */
     protected function retryAfterSeconds(array $headers): int
     {
-        $value = $headers['retry-after'][0] ?? null;
+        $value   = trim((string) ($headers['retry-after'][0] ?? ''));
+        $seconds = 1;
 
-        return max(1, (int) ($value ?? 1));
+        if ('' !== $value && is_numeric($value)) {
+            $seconds = (int) ceil((float) $value);
+        } elseif ('' !== $value && false !== ($at = strtotime($value))) {
+            $seconds = $at - time();
+        }
+
+        return min(self::MAX_RETRY_DELAY, max(1, $seconds));
+    }
+
+    /**
+     * Exponential backoff for transient errors: 1, 2, 4, 8 ... seconds (capped).
+     */
+    protected function backoffSeconds(int $attempt): int
+    {
+        return min(self::MAX_RETRY_DELAY, 2 ** max(0, $attempt - 1));
     }
 
     public function getResponse(): ResponseInterface

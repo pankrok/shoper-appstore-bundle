@@ -11,11 +11,11 @@ $products = $api->product->get()->getBodyArray();
 // GET single by ID
 $product = $api->product->get(42)->getBodyArray();
 
-// POST (create)
-$id = $api->product->post(['translations' => [...], 'stock' => [...]]);
+// POST (create) - Shoper answers with the new id
+$id = $api->product->post(['translations' => [...], 'stock' => [...]])->getId();
 
-// PUT (update)
-$api->product->put(42, ['stock' => ['price' => 19.99]]);
+// PUT (update) - Shoper answers with `true`
+$ok = $api->product->put(42, ['stock' => ['price' => 19.99]])->getData();
 
 // DELETE
 $api->product->delete(42);
