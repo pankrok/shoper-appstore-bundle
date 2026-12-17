@@ -102,7 +102,7 @@ final class TokenRefreshCommandTest extends TestCase
 
         self::assertSame(Command::FAILURE, $tester->execute([]));
         $display = $tester->getDisplay();
-        self::assertStringContainsString('bad — invalid_grant', $display);
+        self::assertStringContainsString('bad — invalid_grant [SA-500]', $display);
         self::assertStringContainsString('1 token(s) failed', $display);
         self::assertStringContainsString('good', $display);
     }

@@ -2,6 +2,7 @@
 
 namespace PanKrok\ShoperAppstoreBundle\Controller;
 
+use PanKrok\ShoperAppstoreBundle\Error\ErrorCode;
 use Psr\Log\LoggerInterface;
 use Symfony\Component\DependencyInjection\ParameterBag\ParameterBagInterface;
 use Symfony\Component\EventDispatcher\EventDispatcherInterface;
@@ -31,23 +32,24 @@ class AppstoreBillingController
     public function init(array $request): Response
     {
         if (!isset($this->config['appstoreSecret'])) {
-            return new Response('', Response::HTTP_BAD_REQUEST);
+            return $this->reject(Response::HTTP_BAD_REQUEST, ErrorCode::BILLING_NOT_CONFIGURED, $request);
         }
 
         if (false === $this->checkHash($request, $this->config['appstoreSecret'])) {
-            return new Response('', Response::HTTP_FORBIDDEN);
+            return $this->reject(Response::HTTP_FORBIDDEN, ErrorCode::BILLING_INVALID_HASH, $request);
         }
 
         $action = $request['action'] ?? null;
         if (!is_string($action) || !preg_match('/^[a-z][a-z_]*$/i', $action)) {
-            return new Response('', Response::HTTP_BAD_REQUEST);
+            return $this->reject(Response::HTTP_BAD_REQUEST, ErrorCode::BILLING_INVALID_ACTION, $request);
         }
 
         $preEventName = '\\PanKrok\\ShoperAppstoreBundle\\Events\\Pre' . $this->camelCase($action) . 'Event';
         $eventName    = '\\PanKrok\\ShoperAppstoreBundle\\Events\\' . $this->camelCase($action) . 'Event';
 
         if (!class_exists($eventName)) {
-            $this->logger?->warning('Unsupported Shoper Appstore action "{action}" acknowledged without handling.', [
+            $this->logger?->warning('Appstore error {code}: unsupported Shoper Appstore action "{action}" acknowledged without handling.', [
+                'code'   => ErrorCode::BILLING_UNKNOWN_ACTION,
                 'action' => $action,
                 'shop'   => $request['shop'] ?? null,
             ]);
@@ -64,6 +66,29 @@ class AppstoreBillingController
         $this->dispatcher->dispatch($event, $eventName::NAME);
 
         return new Response('', Response::HTTP_OK);
+    }
+
+    /**
+     * Rejected message: the body carries the error code and a reference id that is logged
+     * (the status code is what makes Shoper resend; the body is only for diagnostics).
+     */
+    private function reject(int $status, string $code, array $request): Response
+    {
+        $ref = ErrorCode::newReference();
+
+        $this->logger?->warning('Appstore error {code} [{ref}]: {description}', [
+            'code'        => $code,
+            'ref'         => $ref,
+            'description' => ErrorCode::describe($code),
+            'action'      => is_scalar($request['action'] ?? null) ? $request['action'] : null,
+            'shop'        => is_scalar($request['shop'] ?? null) ? $request['shop'] : null,
+        ]);
+
+        return new Response($code . ' ' . $ref, $status, [
+            'Content-Type'                          => 'text/plain; charset=UTF-8',
+            \PanKrok\ShoperAppstoreBundle\EventSubscriber\ExceptionSubscriber::HEADER_CODE => $code,
+            \PanKrok\ShoperAppstoreBundle\EventSubscriber\ExceptionSubscriber::HEADER_REF  => $ref,
+        ]);
     }
 
     private function checkHash(array $params, string $appstoreSecret): bool

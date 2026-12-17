@@ -26,7 +26,7 @@ class UpgradeSubscriber implements EventSubscriberInterface
 
         $shop = $this->shopsRepository->findOneBy(['shop' => $payload['shop']]);
         if ($shop === null) {
-            throw new \Exception('UpgradeSubscriber error: shop not found');
+            throw new \PanKrok\ShoperAppstoreBundle\Exception\ShopNotConnectedException((string) $payload['shop'], 'shop_not_found', 'UpgradeSubscriber error: shop not found');
         }
 
         $shop->setVersion($payload['application_version']);

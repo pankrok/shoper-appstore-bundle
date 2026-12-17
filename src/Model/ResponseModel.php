@@ -58,7 +58,7 @@ class ResponseModel
     /**
      * Decoded body as-is: array, int, bool, string or null (empty body / "null").
      *
-     * @throws \RuntimeException when the body is not valid JSON
+     * @throws \PanKrok\ShoperAppstoreBundle\Exception\InvalidApiResponseException (a \RuntimeException) when the body is not valid JSON
      */
     public function getData(): mixed
     {
@@ -69,7 +69,7 @@ class ResponseModel
         $decoded = json_decode($this->body, true);
 
         if (json_last_error() !== JSON_ERROR_NONE) {
-            throw new \RuntimeException(
+            throw new \PanKrok\ShoperAppstoreBundle\Exception\InvalidApiResponseException(
                 'Failed to decode API response body: ' . json_last_error_msg()
             );
         }
